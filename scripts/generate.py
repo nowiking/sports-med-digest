@@ -343,8 +343,15 @@ def article_block(arts, max_ab=1600):
     return "\n".join(lines)
 
 
-def build_selection_prompt(arts, target_date):
-    lines = ["今天是 %s。以下 %d 篇文献是昨日新收录到 PubMed 的（剔除编辑评论/来信后）。" % (target_date, len(arts)), ""]
+def build_selection_prompt(arts, target_date, catchup=False, span_days=2):
+    note = ""
+    if catchup:
+        note = ("【补更】以下 %d 篇文献覆盖最近 %d 天（上次更新之后漏掉的全部新收录）。"
+                "本期为补更，请从这些多日文献中精选最值得读的 10-15 篇（可跨日期），"
+                "优先把各日最有价值的临床研究都收进来。" % (len(arts), span_days))
+    else:
+        note = "以下 %d 篇文献是昨日新收录到 PubMed 的（剔除编辑评论/来信后）。" % len(arts)
+    lines = ["今天是 %s。%s" % (target_date, note), ""]
     lines.append(article_block(arts))
     lines.append("""请先完成本期选文与主打深读，按以下 JSON 输出（key 固定，不得增删）：
 {
@@ -584,10 +591,11 @@ def render_page(data, arts_by_pmid, issue, date_str, target_date, has_img):
         brief_cards += brief_card_html(b, art, bool(art.get("_pdf")))
         n_brief += 1
     if data.get("_window", 2) > 2:
-        stats = "近 %d 天 10 本核心期刊新收录 <b>%d 篇</b> → 精选 <b>%d 篇</b>（剔除编辑评论/来信/基础研究）" % (
-            data["_window"], data["_total"], data["_kept"])
+        stats = "%s近 %d 天 10 本核心期刊新收录 <b>%d 篇</b> → 精选 <b>%d 篇</b>（剔除编辑评论/来信/基础研究）" % (
+            "补更 · " if data.get("_catchup") else "", data["_window"], data["_total"], data["_kept"])
     else:
-        stats = "%s 10 本核心期刊新收录 <b>%d 篇</b> → 精选 <b>%d 篇</b>（剔除编辑评论/来信/基础研究）" % (
+        stats = "%s%s 10 本核心期刊新收录 <b>%d 篇</b> → 精选 <b>%d 篇</b>（剔除编辑评论/来信/基础研究）" % (
+            "补更 · " if data.get("_catchup") else "",
             target_date.strftime("%m月%d日"), data["_total"], data["_kept"])
 
     html = """<!DOCTYPE html>
@@ -661,13 +669,15 @@ def render_wechat_page(data, arts_by_pmid, issue, date_str, target, has_img):
     out.append('<p style="text-align:center;font-size:21px;font-weight:bold;color:#1E5AA8;line-height:1.45;margin:10px 0 6px 0;">%s</p>'
                % esc(data.get("headline", "")))
     out.append('<p style="text-align:center;font-size:13px;color:#888;">第 %s 期 · %s</p>' % (issue, date_str))
+    if data.get("_catchup"):
+        out.append('<p id="wx_catchup" style="display:none;">1</p>')
     out.append('</section>')
     if data.get("_window", 2) > 2:
-        out.append('<p style="font-size:12.5px;color:#666;text-align:center;">近 %d 天 10 本核心期刊新收录 %d 篇 → 精选 %d 篇（剔除编辑评论/来信/基础研究）</p>'
-                   % (data["_window"], data["_total"], data["_kept"]))
+        out.append('<p style="font-size:12.5px;color:#666;text-align:center;">%s近 %d 天 10 本核心期刊新收录 %d 篇 → 精选 %d 篇（剔除编辑评论/来信/基础研究）</p>'
+                   % ("补更 · " if data.get("_catchup") else "", data["_window"], data["_total"], data["_kept"]))
     else:
-        out.append('<p style="font-size:12.5px;color:#666;text-align:center;">%s 10 本核心期刊新收录 %d 篇 → 精选 %d 篇（剔除编辑评论/来信/基础研究）</p>'
-                   % (target.strftime("%m月%d日"), data["_total"], data["_kept"]))
+        out.append('<p style="font-size:12.5px;color:#666;text-align:center;">%s%s 10 本核心期刊新收录 %d 篇 → 精选 %d 篇（剔除编辑评论/来信/基础研究）</p>'
+                   % ("补更 · " if data.get("_catchup") else "", target.strftime("%m月%d日"), data["_total"], data["_kept"]))
 
     if data.get("editor_note"):
         out.append('<p style="font-size:16px;font-weight:bold;color:#1E5AA8;margin:16px 0 8px 0;">▍编者按 · EDITOR’S NOTE</p>')
@@ -787,19 +797,31 @@ def main():
         log("今日已生成（%s），跳过", state["last_digest_date"])
         sys.exit(0)
 
+    # 补更检测：距上次更新超过 1 天 → 放宽窗口把漏掉的日子一并纳入本期
+    yesterday = today_bj - timedelta(days=1)
+    gap_days = 0
     try:
-        arts, target, total, win = fetch_new_articles(journals)
+        last_d = datetime.strptime(state.get("last_digest_date", ""), "%Y-%m-%d").date()
+        gap_days = max(0, (yesterday - last_d).days)
+    except Exception:
+        pass
+    lookback = min(max(2, gap_days + 1), 7)
+    catchup = gap_days >= 2
+    log("gap since last issue: %d days, lookback=%d catchup=%s", gap_days, lookback, catchup)
+
+    try:
+        arts, target, total, win = fetch_new_articles(journals, lookback_days=lookback)
     except Exception as e:
         log("pubmed fetch failed: %s", e)
-        arts, target, total, win = [], today_bj - timedelta(days=1), 0, 2
+        arts, target, total, win = [], yesterday, 0, lookback
     if not arts:
         log("PubMed 无结果/故障 → 切换 Europe PMC 备用源")
         try:
-            arts, target, total, win = epmc_fetch_articles(journals, today_bj - timedelta(days=1))
+            arts, target, total, win = epmc_fetch_articles(journals, yesterday, lookback_days=lookback)
         except Exception as e2:
             log("europepmc fallback failed: %s", e2)
             sys.exit(3)
-    if 0 < len(arts) < 10:
+    if 0 < len(arts) < 10 and lookback < 4:
         log("only %d articles in %d-day window, widening to 4 days", len(arts), win)
         arts4 = []
         try:
@@ -808,18 +830,13 @@ def main():
             log("pubmed widen failed: %s", e)
         if len(arts4) < 10:
             try:
-                arts4, target4, total4, win4 = epmc_fetch_articles(
-                    journals, today_bj - timedelta(days=1), lookback_days=4)
+                arts4, target4, total4, win4 = epmc_fetch_articles(journals, yesterday, lookback_days=4)
             except Exception as e:
                 log("europepmc widen failed: %s", e)
         if len(arts4) >= 10:
             arts, target, total, win = arts4, target4, total4, win4
         else:
             log("still only %d in 4-day window, keep %d-day result", len(arts4), win)
-    log("fetched %d articles for %s (window %d days)", len(arts), target, win)
-    if not arts:
-        log("无新文献，跳过")
-        sys.exit(0)
     log("fetched %d articles for %s (window %d days)", len(arts), target, win)
     if not arts:
         log("无新文献，跳过")
@@ -841,7 +858,8 @@ def main():
             elif a.get("jiso") in OA_JOURNALS and a.get("doi"):
                 a["_oa_url"] = "https://doi.org/" + a["doi"]
     log("OA articles: %d / %d (pmc+unpaywall+oa-journal)", sum(1 for a in arts if a["_pmcid"] or a["_oa_url"]), len(arts))
-    sel = call_deepseek(build_selection_prompt(arts, target.strftime("%Y-%m-%d")))
+    sel = call_deepseek(build_selection_prompt(
+        arts, target.strftime("%Y-%m-%d"), catchup=catchup, span_days=win))
     data = {
         "headline": sel.get("headline", ""),
         "editor_note": sel.get("editor_note", ""),
@@ -849,6 +867,7 @@ def main():
         "focus": sel.get("focus", {}) or {},
         "_total": total,
         "_window": win,
+        "_catchup": catchup,
     }
 
     # 校验 focus
