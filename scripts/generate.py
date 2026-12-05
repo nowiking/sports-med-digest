@@ -346,18 +346,19 @@ def article_block(arts, max_ab=1600):
 def build_selection_prompt(arts, target_date, catchup=False, span_days=2):
     note = ""
     if catchup:
-        note = ("【补更】以下 %d 篇文献覆盖最近 %d 天（上次更新之后漏掉的全部新收录）。"
-                "本期为补更，请从这些多日文献中精选最值得读的 10-15 篇（可跨日期），"
-                "优先把各日最有价值的临床研究都收进来。" % (len(arts), span_days))
+        note = ("以下 %d 篇文献覆盖最近 %d 天（上次更新之后漏掉的全部新收录）。"
+                "本期为补更，请从这些多日文献中精选最值得读的 10-20 篇（可跨日期），"
+                "优先把各日最有价值的关节镜相关临床研究都收进来。" % (len(arts), span_days))
     else:
         note = "以下 %d 篇文献是昨日新收录到 PubMed 的（剔除编辑评论/来信后）。" % len(arts)
+    n_range = "10-20" if catchup else "10-15"
     lines = ["今天是 %s。%s" % (target_date, note), ""]
     lines.append(article_block(arts))
     lines.append("""请先完成本期选文与主打深读，按以下 JSON 输出（key 固定，不得增删）：
 {
   "headline": "本期主标题，≤30字，冒号分隔式，突出主打结论",
   "editor_note": "编者按，1 段 100-160 字，点出本期最值得关注的结论并联系临床",
-  "selected_pmids": ["从上面文献中选出的 10-15 篇的 PMID（含主打），按重要性排序"],
+  "selected_pmids": ["从上面文献中选出的 %s 篇的 PMID（含主打），按重要性排序"],
   "focus": {
     "pmid": "主打文献 PMID",
     "category": "部位：膝关节/肩关节/髋关节/踝足/肘腕手/运动医学/运动防护/其他 之一",
@@ -377,14 +378,15 @@ def build_selection_prompt(arts, target_date, catchup=False, span_days=2):
   "discuss": "文末互动问题 1 句"
 }
 规则：
-1. selected_pmids 必须包含 10-15 篇（含 focus 的 PMID）。
+1. selected_pmids 必须包含 %s 篇（含 focus 的 PMID）。
 2. **只选临床研究**：优先 RCT、Meta/系统综述、大样本队列、诊断与治疗对比、长期随访、技术说明、临床流行病学；**排除基础研究**（细胞/动物实验、生物力学与尸体标本、材料学、影像算法/基础建模、分子机制），即使新颖也不选。
-3. **主题偏向运动医学**：优先运动损伤（ACL/半月板/肩袖/肘腕/肌腱/运动相关骨折/脑震荡）、重返运动、运动康复与预防、运动员人群研究、运动表现、关节镜手术技术；**骨关节炎的注射/药物/关节置换类研究降级处理**（少选，且绝不作为主打）。
-4. 标注 [OA] 的是开放获取文献（可免费下载全文），请尽量从中挑选 2-3 篇纳入本期。
-5. **focus（主打）必须是运动医学/运动损伤主题的研究**（运动员或运动人群、运动损伤机制与治疗、重返运动等），**禁止选骨关节炎药物/注射/关节置换类研究**作为主打。
-6. focus 必须是 selected_pmids 之一。
-7. PMID 必须与输入一致，不得虚构。
-8. 所有文本中不得出现 Markdown 语法。""")
+3. **所有入选文献必须与关节镜相关**：关节镜手术技术、关节镜下的诊断与治疗、运动损伤的关节镜处理、关节镜术后结局等；**与关节镜无关的开放手术、药物/注射治疗、纯影像或保守治疗研究不选**。
+4. 优先运动损伤与运动医学主题（ACL、半月板、肩袖、髋关节镜、肘腕关节镜等）；**骨关节炎的注射/药物/关节置换类研究降级**（少选，且绝不作为主打）。
+5. **focus（主打）必须是关节镜手术相关的研究**（关节镜手术技术、疗效、并发症、学习曲线等），不得是药物/注射/保守治疗或开放手术研究。
+6. 标注 [OA] 的是开放获取文献（可免费下载全文），请尽量从中挑选 2-3 篇纳入本期。
+7. focus 必须是 selected_pmids 之一。
+8. PMID 必须与输入一致，不得虚构。
+9. 所有文本中不得出现 Markdown 语法。""" % n_range)
     return "\n".join(lines)
 
 
@@ -591,11 +593,10 @@ def render_page(data, arts_by_pmid, issue, date_str, target_date, has_img):
         brief_cards += brief_card_html(b, art, bool(art.get("_pdf")))
         n_brief += 1
     if data.get("_window", 2) > 2:
-        stats = "%s近 %d 天 10 本核心期刊新收录 <b>%d 篇</b> → 精选 <b>%d 篇</b>（剔除编辑评论/来信/基础研究）" % (
-            "补更 · " if data.get("_catchup") else "", data["_window"], data["_total"], data["_kept"])
+        stats = "近 %d 天 10 本核心期刊新收录 <b>%d 篇</b> → 精选 <b>%d 篇</b>（剔除编辑评论/来信/基础研究）" % (
+            data["_window"], data["_total"], data["_kept"])
     else:
-        stats = "%s%s 10 本核心期刊新收录 <b>%d 篇</b> → 精选 <b>%d 篇</b>（剔除编辑评论/来信/基础研究）" % (
-            "补更 · " if data.get("_catchup") else "",
+        stats = "%s 10 本核心期刊新收录 <b>%d 篇</b> → 精选 <b>%d 篇</b>（剔除编辑评论/来信/基础研究）" % (
             target_date.strftime("%m月%d日"), data["_total"], data["_kept"])
 
     html = """<!DOCTYPE html>
@@ -642,7 +643,7 @@ def render_page(data, arts_by_pmid, issue, date_str, target_date, has_img):
   </section>
 
   <section style="background-color:#FFFFFF;border:none;border-radius:0;padding:14px 2px;margin:10px 0;">
-    <p style="margin:0 0 6px 0;font-size:13px;color:#64748B;line-height:1.8;"><strong style="color:#334155;">关于本栏目：</strong>每日定时检索 10 本运动医学核心期刊前一日新收录文献，精选 10-15 篇临床研究（排除基础研究）：1 篇主打深读 + 每篇完整中文摘要与临床启示；开放获取文章附免费全文链接。</p>
+    <p style="margin:0 0 6px 0;font-size:13px;color:#64748B;line-height:1.8;"><strong style="color:#334155;">关于本栏目：</strong>每日定时检索 10 本运动医学核心期刊前一日新收录文献，精选 10-15 篇关节镜相关临床研究（补更时最多 20 篇，排除基础研究）：1 篇主打深读 + 每篇完整中文摘要与临床启示；开放获取文章附免费全文链接。</p>
     <p style="margin:0;font-size:12px;color:#94A3B8;line-height:1.8;"><strong style="color:#334155;">声明：</strong>本内容由 AI 辅助整理，仅供学术交流参考，观点与数据请以原文为准，不构成诊疗建议。文献题录与摘要来源：PubMed。</p>
   </section>
   <p style="margin:14px 0 8px 0;font-size:11px;color:#CBD5E1;text-align:center;">— 运动医学 · 关节镜文献速览 · 第 %(issue)s 期 —</p>
@@ -673,11 +674,11 @@ def render_wechat_page(data, arts_by_pmid, issue, date_str, target, has_img):
         out.append('<p id="wx_catchup" style="display:none;">1</p>')
     out.append('</section>')
     if data.get("_window", 2) > 2:
-        out.append('<p style="font-size:12.5px;color:#666;text-align:center;">%s近 %d 天 10 本核心期刊新收录 %d 篇 → 精选 %d 篇（剔除编辑评论/来信/基础研究）</p>'
-                   % ("补更 · " if data.get("_catchup") else "", data["_window"], data["_total"], data["_kept"]))
+        out.append('<p style="font-size:12.5px;color:#666;text-align:center;">近 %d 天 10 本核心期刊新收录 %d 篇 → 精选 %d 篇（剔除编辑评论/来信/基础研究）</p>'
+                   % (data["_window"], data["_total"], data["_kept"]))
     else:
-        out.append('<p style="font-size:12.5px;color:#666;text-align:center;">%s%s 10 本核心期刊新收录 %d 篇 → 精选 %d 篇（剔除编辑评论/来信/基础研究）</p>'
-                   % ("补更 · " if data.get("_catchup") else "", target.strftime("%m月%d日"), data["_total"], data["_kept"]))
+        out.append('<p style="font-size:12.5px;color:#666;text-align:center;">%s 10 本核心期刊新收录 %d 篇 → 精选 %d 篇（剔除编辑评论/来信/基础研究）</p>'
+                   % (target.strftime("%m月%d日"), data["_total"], data["_kept"]))
 
     if data.get("editor_note"):
         out.append('<p style="font-size:16px;font-weight:bold;color:#1E5AA8;margin:16px 0 8px 0;">▍编者按 · EDITOR’S NOTE</p>')
@@ -892,7 +893,7 @@ def main():
             selected.append(p)
     if focus_pmid not in selected:
         selected.insert(0, focus_pmid)
-    selected = selected[:15]
+    selected = selected[:20] if catchup else selected[:15]
     log("LLM selected %d pmids: %s", len(selected), ",".join(selected))
 
     # 分批生成【完整摘要翻译】（每批 6 篇，避免输出超限）
@@ -925,9 +926,10 @@ def main():
         log("briefs batch %d done (%d articles)", i // 6 + 1, len(batch))
 
     # 数量控制：10-15 篇（briefs 最多 14 + 1 篇主打）
-    if len(uniq) > 14:
-        log("briefs %d -> 截断到 14", len(uniq))
-        uniq = uniq[:14]
+    cap = 19 if catchup else 14
+    if len(uniq) > cap:
+        log("briefs %d -> 截断到 %d", len(uniq), cap)
+        uniq = uniq[:cap]
     covered = {b["pmid"] for b in uniq} | {focus_pmid}
     for a in arts:
         if len(covered) >= 10:
