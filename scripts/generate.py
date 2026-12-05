@@ -358,7 +358,7 @@ def build_selection_prompt(arts, target_date, catchup=False, span_days=2):
 {
   "headline": "本期主标题，≤30字，冒号分隔式，突出主打结论",
   "editor_note": "编者按，1 段 100-160 字，点出本期最值得关注的结论并联系临床",
-  "selected_pmids": ["从上面文献中选出的 %s 篇的 PMID（含主打），按重要性排序"],
+  "selected_pmids": ["从上面文献中选出的 10-15 篇（补更时 10-20 篇）的 PMID（含主打），按重要性排序"],
   "focus": {
     "pmid": "主打文献 PMID",
     "category": "部位：膝关节/肩关节/髋关节/踝足/肘腕手/运动医学/运动防护/其他 之一",
