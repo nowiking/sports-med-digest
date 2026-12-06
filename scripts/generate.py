@@ -343,7 +343,8 @@ def article_block(arts, max_ab=1600):
     return "\n".join(lines)
 
 
-def build_selection_prompt(arts, target_date, catchup=False, span_days=2):
+def build_selection_prompt(arts, target_date, catchup=False, span_days=2, exclude_pmids=None):
+    exclude_pmids = exclude_pmids or []
     note = ""
     if catchup:
         note = ("以下 %d 篇文献覆盖最近 %d 天（上次更新之后漏掉的全部新收录）。"
@@ -351,6 +352,8 @@ def build_selection_prompt(arts, target_date, catchup=False, span_days=2):
                 "优先把各日最有价值的关节镜相关临床研究都收进来。" % (len(arts), span_days))
     else:
         note = "以下 %d 篇文献是昨日新收录到 PubMed 的（剔除编辑评论/来信后）。" % len(arts)
+    if exclude_pmids:
+        note += " 注意：PMID %s 已在上一期作为主打收录，本期**不要再把它选为 focus**（除非文献不足时不能重复为速览）。" % "、".join(exclude_pmids)
     n_range = "10-20" if catchup else "10-15"
     lines = ["今天是 %s。%s" % (target_date, note), ""]
     lines.append(article_block(arts))
@@ -860,7 +863,8 @@ def main():
                 a["_oa_url"] = "https://doi.org/" + a["doi"]
     log("OA articles: %d / %d (pmc+unpaywall+oa-journal)", sum(1 for a in arts if a["_pmcid"] or a["_oa_url"]), len(arts))
     sel = call_deepseek(build_selection_prompt(
-        arts, target.strftime("%Y-%m-%d"), catchup=catchup, span_days=win))
+        arts, target.strftime("%Y-%m-%d"), catchup=catchup, span_days=win,
+        exclude_pmids=[state["last_focus_pmid"]] if state.get("last_focus_pmid") else []))
     data = {
         "headline": sel.get("headline", ""),
         "editor_note": sel.get("editor_note", ""),
@@ -987,6 +991,7 @@ def main():
 
     state["issue"] = issue
     state["last_digest_date"] = date_str
+    state["last_focus_pmid"] = data.get("focus", {}).get("pmid", "")
     with open(state_path, "w", encoding="utf-8") as fp:
         json.dump(state, fp, ensure_ascii=False, indent=2)
 
