@@ -442,11 +442,12 @@ def build_focus_reselect_prompt(candidates, target_date):
 
 
 def build_focus_single_prompt(art, target_date):
-    """为指定单篇文献撰写主打深读内容。"""
+    """为指定单篇文献撰写主打深读内容（含 headline，保证标题与主打一致）。"""
     lines = ["今天是 %s。请为下面这篇文献撰写本期【主打深读】内容。" % target_date, ""]
     lines.append(article_block([art]))
     lines.append("""按以下 JSON 输出（key 固定，不得增删）：
 {
+  "headline": "本期主标题，≤30字，冒号分隔式，必须准确概括该主打文献的核心结论",
   "focus": {
     "pmid": "该文献 PMID",
     "category": "部位：膝关节/肩关节/髋关节/踝足/肘腕手/运动医学/运动防护/其他 之一",
@@ -1020,6 +1021,10 @@ def main():
                     nf.setdefault("title_en", cand["title"])
                     nf.setdefault("meta", "%s · %s · PMID %s" % (cand["jiso"], cand["date"], cand["pmid"]))
                     data["focus"] = nf
+                    new_headline = (res2.get("headline") or "").strip()
+                    if new_headline:
+                        data["headline"] = new_headline
+                        log("headline rewritten: %s", new_headline[:40])
                     focus_pmid = cand["pmid"]
                     if focus_pmid not in selected:
                         selected.insert(0, focus_pmid)
