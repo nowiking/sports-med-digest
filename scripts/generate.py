@@ -1041,11 +1041,15 @@ def main():
     for i in range(0, len(brief_pmids), 6):
         batch = brief_pmids[i:i + 6]
         subset = [arts_by_pmid[p] for p in batch]
-        try:
-            res = call_deepseek(build_briefs_prompt(subset, target.strftime("%Y-%m-%d")))
-        except Exception as e:
-            log("briefs batch %d failed: %s", i // 6 + 1, e)
-            res = {}
+        res = {}
+        for attempt in range(2):
+            try:
+                res = call_deepseek(build_briefs_prompt(subset, target.strftime("%Y-%m-%d")))
+                if (res.get("briefs") or []):
+                    break
+            except Exception as e:
+                log("briefs batch %d attempt %d failed: %s", i // 6 + 1, attempt + 1, e)
+                time.sleep(5)
         got = {}
         for b in (res.get("briefs") or []):
             if b.get("pmid") in arts_by_pmid:
