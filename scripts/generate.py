@@ -37,6 +37,23 @@ UNPAYWALL_EMAIL = "nowiking@users.noreply.github.com"  # Unpaywall 要求的联�
 OA_JOURNALS = {"Arthrosc Tech", "Orthop J Sports Med", "J ISAKOS"}
 DS_URL = "https://api.deepseek.com/chat/completions"
 
+# 关节镜相关关键词（硬校验用）：主打必须命中
+ARTHRO_RE = re.compile(r"arthroscop", re.I)
+
+
+def is_arthro(art):
+    """标题或摘要中出现 arthroscopy/arthroscopic 即视为关节镜相关。"""
+    text = (art.get("title") or "") + " " + (art.get("abstract") or "")
+    return bool(ARTHRO_RE.search(text))
+
+
+def arthro_filter(arts, min_keep=10):
+    """优先只保留关节镜相关文献；不足 min_keep 篇时退回全量。"""
+    keep = [a for a in arts if is_arthro(a)]
+    if len(keep) >= min_keep:
+        return keep
+    return arts
+
 EXCLUDE_PUBTYPES = {
     "Editorial", "Comment", "Letter", "Erratum", "Correction",
     "Retraction of Publication", "News", "Published Erratum", "Biography",
@@ -395,6 +412,32 @@ def build_selection_prompt(arts, target_date, catchup=False, span_days=2, exclud
 7. focus 必须是 selected_pmids 之一。
 8. PMID 必须与输入一致，不得虚构。
 9. 所有文本中不得出现 Markdown 语法。""" % n_range)
+    return "\n".join(lines)
+
+
+def build_focus_reselect_prompt(candidates, target_date):
+    """主打不合格时（非关节镜手术类），从已选文献中重新挑一篇合格的。"""
+    lines = ["今天是 %s。下面是从本期已选出的 %d 篇文献，请从中挑一篇作为**主打深读**。"
+             % (target_date, len(candidates)), ""]
+    lines.append(article_block(candidates))
+    lines.append("""硬性要求：主打必须是**关节镜手术相关**的研究（关节镜手术技术、镜下修复/重建、疗效、并发症、学习曲线等）；不得选保守治疗、康复训练、药物/注射、纯影像诊断或开放手术研究。
+按以下 JSON 输出（key 固定，不得增删）：
+{
+  "focus": {
+    "pmid": "主打文献 PMID（必须是关节镜手术相关）",
+    "category": "部位：膝关节/肩关节/髋关节/踝足/肘腕手/运动医学/运动防护/其他 之一",
+    "badge_cn": "研究类型徽标，如：系统综述+Meta · I-II级证据 · 9项RCT · 556例",
+    "badge_en": "对应英文徽标",
+    "title_cn": "中文标题（含核心数值结论，≤30字）",
+    "title_short": "主打精简题目，≤16字，保留关键数字，不要使用冒号",
+    "title_en": "英文原标题（原文照录）",
+    "meta": "期刊缩写 · 日期 · 研究类型 · PMID xxx",
+    "one_line": "一句话结论，80-120字，含关键数字",
+    "points": "要点，用①②③编号，60-100字",
+    "implications": "对临床的启示，100-160字，并指出研究局限"
+  }
+}
+所有文本中不得出现 Markdown 语法。""")
     return "\n".join(lines)
 
 
@@ -863,6 +906,11 @@ def main():
             log("候选池为空（仅剩上期主打），跳过")
             sys.exit(0)
 
+    # 关节镜相关性过滤：优先只给 LLM 关节镜相关文献（不足 10 篇时退回全量）
+    n_before = len(arts)
+    arts = arthro_filter(arts)
+    log("arthroscopy filter: %d -> %d", n_before, len(arts))
+
     arts_by_pmid = {a["pmid"]: a for a in arts}
     # 预查开放获取状态（EPMC/PMC 优先 → Unpaywall 按 DOI → 全 OA 期刊直接给 DOI 链接）
     for a in arts:
@@ -916,6 +964,30 @@ def main():
         selected.insert(0, focus_pmid)
     selected = selected[:20] if catchup else selected[:15]
     log("LLM selected %d pmids: %s", len(selected), ",".join(selected))
+
+    # 硬校验：主打必须关节镜相关；不合格则从已选文献中重选一次
+    if not is_arthro(arts_by_pmid.get(focus_pmid, {})):
+        log("focus %s is not arthroscopy-related, re-selecting", focus_pmid)
+        candidates = [arts_by_pmid[p] for p in selected if is_arthro(arts_by_pmid.get(p, {}))]
+        if not candidates:
+            candidates = [a for a in arts if is_arthro(a)][:12]
+        if candidates:
+            try:
+                res2 = call_deepseek(build_focus_reselect_prompt(candidates, target.strftime("%Y-%m-%d")))
+                nf = res2.get("focus") or {}
+                if nf.get("pmid") in arts_by_pmid and is_arthro(arts_by_pmid[nf["pmid"]]):
+                    data["focus"] = nf
+                    focus_pmid = nf["pmid"]
+                    if focus_pmid not in selected:
+                        selected.insert(0, focus_pmid)
+                        selected = selected[:20] if catchup else selected[:15]
+                    log("focus re-selected: %s", focus_pmid)
+                else:
+                    log("focus re-select returned invalid pmid: %s", nf.get("pmid"))
+            except Exception as e:
+                log("focus re-select failed: %s", e)
+        else:
+            log("no arthroscopy candidate for focus")
 
     # 分批生成【完整摘要翻译】（每批 6 篇，避免输出超限）
     brief_pmids = [p for p in selected if p != focus_pmid]
