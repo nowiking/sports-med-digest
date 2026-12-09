@@ -441,6 +441,30 @@ def build_focus_reselect_prompt(candidates, target_date):
     return "\n".join(lines)
 
 
+def build_focus_single_prompt(art, target_date):
+    """为指定单篇文献撰写主打深读内容。"""
+    lines = ["今天是 %s。请为下面这篇文献撰写本期【主打深读】内容。" % target_date, ""]
+    lines.append(article_block([art]))
+    lines.append("""按以下 JSON 输出（key 固定，不得增删）：
+{
+  "focus": {
+    "pmid": "该文献 PMID",
+    "category": "部位：膝关节/肩关节/髋关节/踝足/肘腕手/运动医学/运动防护/其他 之一",
+    "badge_cn": "研究类型徽标，如：系统综述+Meta · I-II级证据 · 9项RCT · 556例",
+    "badge_en": "对应英文徽标",
+    "title_cn": "中文标题（含核心数值结论，≤30字）",
+    "title_short": "主打精简题目，≤16字，保留关键数字，不要使用冒号",
+    "title_en": "英文原标题（原文照录）",
+    "meta": "期刊缩写 · 日期 · 研究类型 · PMID xxx",
+    "one_line": "一句话结论，80-120字，含关键数字",
+    "points": "要点，用①②③编号，60-100字",
+    "implications": "对临床的启示，100-160字，并指出研究局限"
+  }
+}
+所有文本中不得出现 Markdown 语法。""")
+    return "\n".join(lines)
+
+
 def build_briefs_prompt(subset, target_date):
     lines = ["今天是 %s。请为下列 %d 篇文献撰写条目（均来自本期精选）。" % (target_date, len(subset)), ""]
     lines.append(article_block(subset))
@@ -965,29 +989,46 @@ def main():
     selected = selected[:20] if catchup else selected[:15]
     log("LLM selected %d pmids: %s", len(selected), ",".join(selected))
 
-    # 硬校验：主打必须关节镜相关；不合格则从已选文献中重选一次
-    if not is_arthro(arts_by_pmid.get(focus_pmid, {})):
-        log("focus %s is not arthroscopy-related, re-selecting", focus_pmid)
-        candidates = [arts_by_pmid[p] for p in selected if is_arthro(arts_by_pmid.get(p, {}))]
-        if not candidates:
-            candidates = [a for a in arts if is_arthro(a)][:12]
-        if candidates:
+    # 硬校验：主打必须**标题级**关节镜相关；不合格则从候选池中按标题优先重选，并单篇重写
+    def _title_arthro(a):
+        return bool(ARTHRO_RE.search((a or {}).get("title") or ""))
+
+    if not _title_arthro(arts_by_pmid.get(focus_pmid)):
+        log("focus %s title not arthroscopy; picking title-level arthroscopy article", focus_pmid)
+        cand = None
+        for p in selected:
+            a = arts_by_pmid.get(p, {})
+            if p != prev_focus and _title_arthro(a):
+                cand = a
+                break
+        if cand is None:
+            for a in arts:
+                if a["pmid"] != prev_focus and _title_arthro(a):
+                    cand = a
+                    break
+        if cand is None:
+            for a in arts:
+                if a["pmid"] != prev_focus and is_arthro(a):
+                    cand = a
+                    break
+        if cand is not None and cand["pmid"] != focus_pmid:
             try:
-                res2 = call_deepseek(build_focus_reselect_prompt(candidates, target.strftime("%Y-%m-%d")))
+                res2 = call_deepseek(build_focus_single_prompt(cand, target.strftime("%Y-%m-%d")))
                 nf = res2.get("focus") or {}
-                if nf.get("pmid") in arts_by_pmid and is_arthro(arts_by_pmid[nf["pmid"]]):
+                if nf.get("pmid") == cand["pmid"] or nf.get("title_cn"):
+                    nf["pmid"] = cand["pmid"]
+                    nf.setdefault("title_en", cand["title"])
+                    nf.setdefault("meta", "%s · %s · PMID %s" % (cand["jiso"], cand["date"], cand["pmid"]))
                     data["focus"] = nf
-                    focus_pmid = nf["pmid"]
+                    focus_pmid = cand["pmid"]
                     if focus_pmid not in selected:
                         selected.insert(0, focus_pmid)
                         selected = selected[:20] if catchup else selected[:15]
-                    log("focus re-selected: %s", focus_pmid)
-                else:
-                    log("focus re-select returned invalid pmid: %s", nf.get("pmid"))
+                    log("focus rewritten for arthroscopy article: %s", focus_pmid)
             except Exception as e:
-                log("focus re-select failed: %s", e)
+                log("focus single rewrite failed: %s", e)
         else:
-            log("no arthroscopy candidate for focus")
+            log("no better arthroscopy candidate; keep original focus")
 
     # 分批生成【完整摘要翻译】（每批 6 篇，避免输出超限）
     brief_pmids = [p for p in selected if p != focus_pmid]
