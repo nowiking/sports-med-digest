@@ -818,30 +818,31 @@ def main():
     catchup = gap_days >= 2
     log("gap since last issue: %d days, lookback=%d catchup=%s", gap_days, lookback, catchup)
 
+    # 数据源：Europe PMC 为主（稳定、快），PubMed eutils 为备用（近年常 500/429）
     try:
-        arts, target, total, win = fetch_new_articles(journals, lookback_days=lookback)
+        arts, target, total, win = epmc_fetch_articles(journals, yesterday, lookback_days=lookback)
     except Exception as e:
-        log("pubmed fetch failed: %s", e)
+        log("europepmc primary failed: %s", e)
         arts, target, total, win = [], yesterday, 0, lookback
     if not arts:
-        log("PubMed 无结果/故障 → 切换 Europe PMC 备用源")
+        log("Europe PMC 无结果 → 切换 PubMed 备用源")
         try:
-            arts, target, total, win = epmc_fetch_articles(journals, yesterday, lookback_days=lookback)
+            arts, target, total, win = fetch_new_articles(journals, lookback_days=lookback)
         except Exception as e2:
-            log("europepmc fallback failed: %s", e2)
+            log("pubmed fallback failed: %s", e2)
             sys.exit(3)
     if 0 < len(arts) < 10 and lookback < 4:
         log("only %d articles in %d-day window, widening to 4 days", len(arts), win)
         arts4 = []
         try:
-            arts4, target4, total4, win4 = fetch_new_articles(journals, lookback_days=4)
+            arts4, target4, total4, win4 = epmc_fetch_articles(journals, yesterday, lookback_days=4)
         except Exception as e:
-            log("pubmed widen failed: %s", e)
+            log("europepmc widen failed: %s", e)
         if len(arts4) < 10:
             try:
-                arts4, target4, total4, win4 = epmc_fetch_articles(journals, yesterday, lookback_days=4)
+                arts4, target4, total4, win4 = fetch_new_articles(journals, lookback_days=4)
             except Exception as e:
-                log("europepmc widen failed: %s", e)
+                log("pubmed widen failed: %s", e)
         if len(arts4) >= 10:
             arts, target, total, win = arts4, target4, total4, win4
         else:
