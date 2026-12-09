@@ -852,6 +852,17 @@ def main():
         log("无新文献，跳过")
         sys.exit(0)
 
+    # 硬性去重：上一期主打文献从候选池中剔除（避免连续两天主打同一篇）
+    prev_focus = str(state.get("last_focus_pmid") or "")
+    if prev_focus:
+        kept_arts = [a for a in arts if a["pmid"] != prev_focus]
+        if len(kept_arts) != len(arts):
+            log("excluded previous focus pmid %s from candidates", prev_focus)
+            arts = kept_arts
+        if not arts:
+            log("候选池为空（仅剩上期主打），跳过")
+            sys.exit(0)
+
     arts_by_pmid = {a["pmid"]: a for a in arts}
     # 预查开放获取状态（EPMC/PMC 优先 → Unpaywall 按 DOI → 全 OA 期刊直接给 DOI 链接）
     for a in arts:
