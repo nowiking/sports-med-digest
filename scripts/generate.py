@@ -21,6 +21,7 @@ import sys
 import time
 import urllib.request
 import urllib.parse
+import urllib.error
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 
@@ -91,10 +92,10 @@ def http_post_json(url, payload, headers=None, timeout=300):
         return json.loads(r.read().decode("utf-8", "replace"))
 
 
-def http_get_retry(url, tries=4, delay=2.0, binary=False):
+def http_get_retry(url, tries=4, delay=2.0, binary=False, timeout=None):
     for i in range(tries):
         try:
-            return http_get(url, binary=binary)
+            return http_get(url, binary=binary, timeout=timeout or 120)
         except Exception as e:
             if i == tries - 1:
                 raise
@@ -108,7 +109,7 @@ def esearch_pmids(term, retmax=300):
     q = urllib.parse.urlencode({
         "db": "pubmed", "term": term, "retmode": "json", "retmax": str(retmax),
     })
-    data = json.loads(http_get_retry(EUTILS + "/esearch.fcgi?" + q))
+    data = json.loads(http_get_retry(EUTILS + "/esearch.fcgi?" + q, timeout=60))
     return data.get("esearchresult", {}).get("idlist", [])
 
 
@@ -118,7 +119,7 @@ def efetch_articles(pmids):
     q = urllib.parse.urlencode({
         "db": "pubmed", "id": ",".join(pmids), "retmode": "xml",
     })
-    xml_text = http_get_retry(EUTILS + "/efetch.fcgi?" + q)
+    xml_text = http_get_retry(EUTILS + "/efetch.fcgi?" + q, timeout=60)
     root = ET.fromstring(xml_text)
     arts = []
     for pa in root.iter("PubmedArticle"):
@@ -229,30 +230,34 @@ def europepmc_search_pmid(pmid):
         q = urllib.parse.urlencode({
             "query": "EXT_ID:%s AND SRC:MED" % pmid, "format": "json", "resultType": "lite",
         })
-        raw = http_get_retry(EPMC + "/search?" + q, tries=3, delay=2.0)
+        raw = http_get_retry(EPMC + "/search?" + q, tries=2, delay=2.0, timeout=25)
         data = json.loads(raw)
         hits = data.get("resultList", {}) or {}
         hits = hits.get("result", []) if isinstance(hits, dict) else hits
         return hits[0] if hits else None
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        log("europepmc search failed for %s: %s", pmid, e)
+        return None
     except Exception as e:
         log("europepmc search failed for %s: %s", pmid, e)
         return None
 
 
 def unpaywall_lookup(doi):
-    """按 DOI 查开放获取版本（无 PMC 收录时使用）。"""
+    """按 DOI 查开放获取版本（无 PMC 收录时使用）。404 直接返回，不做重试。"""
     if not doi:
         return None
     try:
         u = "https://api.unpaywall.org/v2/%s?email=%s" % (
             urllib.parse.quote(doi), urllib.parse.quote(UNPAYWALL_EMAIL))
-        data = json.loads(http_get_retry(u, tries=2, delay=2.0))
+        data = json.loads(http_get(u, timeout=20))
         if not data.get("is_oa"):
             return None
         loc = data.get("best_oa_location") or {}
         return loc.get("url_for_pdf") or loc.get("url") or ("https://doi.org/" + doi)
-    except Exception as e:
-        log("unpaywall failed for %s: %s", doi, e)
+    except Exception:
         return None
 
 
