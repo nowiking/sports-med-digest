@@ -40,17 +40,37 @@ DS_URL = "https://api.deepseek.com/chat/completions"
 # 关节镜相关关键词（硬校验用）：主打必须命中
 ARTHRO_RE = re.compile(r"arthroscop", re.I)
 
+# 关节镜手术主题（摘要里未必写 arthroscopic，但属于关节镜常见手术）
+ARTHRO_TOPIC_RE = re.compile(
+    r"(menisc|anterior cruciate|ACL\b|rotator cuff|labr(um|al)|Bankart|SLAP|"
+    r"femoroacetabular|hip impingement|microfracture|osteochondral|marrow stimulation|"
+    r"biceps tenodesis|tenotomy|capsular|synovectomy|cartilage repair|Remplissage|"
+    r"Latarjet|shoulder instability|MPFL|patellar instability|glenoid|gluteus medius|"
+    r"subacromial|acromioplasty|chondral|meniscectomy|meniscal root)", re.I)
+
+# 非关节镜手术类别：标题命中即排除
+NONARTHRO_TITLE_RE = re.compile(
+    r"(arthroplasty|total knee|TKA\b|hemiarthroplasty|arthrodesis|spinal|spine|"
+    r"disc herniation|lumbar|cervical|femoral head|tibial tubercle osteotomy|"
+    r"high tibial osteotomy|alignment in total)", re.I)
+
 # 基础研究/编辑评论等标题关键词：直接剔除（宁可少选也不混入）
 NONCLINICAL_TITLE_RE = re.compile(
     r"(rabbit|lapine|rat\b|mice\b|mouse\b|murine|porcine|ovine|canine|cadaver|cadaveric|"
     r"biomechanic|finite[- ]element|animal model|in vitro|osteochondral explant|"
-    r"editorial|commentary|letter to the editor|reply to the editor|errata|erratum)", re.I)
+    r"editorial|commentary|letter to the editor|reply to the editor|errata|erratum|"
+    r"in memoriam|correction to)", re.I)
 
 
 def is_arthro(art):
-    """标题或摘要中出现 arthroscopy/arthroscopic 即视为关节镜相关。"""
-    text = (art.get("title") or "") + " " + (art.get("abstract") or "")
-    return bool(ARTHRO_RE.search(text))
+    """关节镜相关 = 标题含 arthroscopy 词汇，或属于关节镜常见手术主题（且不是关节置换等）。"""
+    title = art.get("title") or ""
+    if ARTHRO_RE.search(title):
+        return True
+    if NONARTHRO_TITLE_RE.search(title):
+        return False
+    text = title + " " + (art.get("abstract") or "")
+    return bool(ARTHRO_RE.search(text) or ARTHRO_TOPIC_RE.search(text))
 
 
 def arthro_filter(arts, min_keep=10):
