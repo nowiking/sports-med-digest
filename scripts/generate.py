@@ -50,7 +50,7 @@ ARTHRO_TOPIC_RE = re.compile(
 
 # 非关节镜手术类别：标题命中即排除
 NONARTHRO_TITLE_RE = re.compile(
-    r"(arthroplasty|total knee|TKA\b|hemiarthroplasty|arthrodesis|spinal|spine|"
+    r"(arthroplast|total knee|TKA\b|arthrodes|spinal|spine|"
     r"disc herniation|lumbar|cervical|femoral head|tibial tubercle osteotomy|"
     r"high tibial osteotomy|alignment in total)", re.I)
 
@@ -59,7 +59,7 @@ NONCLINICAL_TITLE_RE = re.compile(
     r"(rabbit|lapine|rat\b|mice\b|mouse\b|murine|porcine|ovine|canine|cadaver|cadaveric|"
     r"biomechanic|finite[- ]element|animal model|in vitro|osteochondral explant|"
     r"editorial|commentary|letter to the editor|reply to the editor|errata|erratum|"
-    r"in memoriam|correction to)", re.I)
+    r"in memoriam|correction to|authors' reply|reply to the|reply to:)", re.I)
 
 
 def is_arthro(art):
@@ -1127,14 +1127,16 @@ def main():
         for p in batch:
             b = got.get(p)
             if not b:
-                a = arts_by_pmid[p]
-                b = {
-                    "pmid": p, "category": "其他",
-                    "title_cn": a["title"][:30], "title_en": a["title"],
-                    "meta": "%s · PMID %s" % (a["jiso"], p),
-                    "summary_cn": a["abstract"].strip()[:600],
-                }
-                log("brief fallback for %s", p)
+                # 单篇重试一次；仍失败就丢弃该篇（不生成残缺卡片）
+                try:
+                    one = call_deepseek(build_briefs_prompt([arts_by_pmid[p]], target.strftime("%Y-%m-%d")))
+                    hits = [x for x in (one.get("briefs") or []) if x.get("pmid") == p]
+                    b = hits[0] if hits else None
+                except Exception as e:
+                    log("brief single retry failed for %s: %s", p, e)
+                if not b:
+                    log("brief dropped (LLM produced nothing) for %s", p)
+                    continue
             uniq.append(b)
         log("briefs batch %d done (%d articles)", i // 6 + 1, len(batch))
 
@@ -1144,20 +1146,8 @@ def main():
         log("briefs %d -> 截断到 %d", len(uniq), cap)
         uniq = uniq[:cap]
     covered = {b["pmid"] for b in uniq} | {focus_pmid}
-    for a in arts:
-        if len(covered) >= 10:
-            break
-        if a["pmid"] in covered:
-            continue
-        ab = a["abstract"].strip()
-        uniq.append({
-            "pmid": a["pmid"], "category": "其他",
-            "title_cn": a["title"][:30], "title_en": a["title"],
-            "meta": "%s · PMID %s" % (a["jiso"], a["pmid"]),
-            "summary_cn": ab[:600],
-        })
-        covered.add(a["pmid"])
-        log("补卡 fallback for %s", a["pmid"])
+    if len(covered) < 10:
+        log("少于 10 篇（%d），不再用原始标题补卡（宁少勿滥）", len(covered))
     data["briefs"] = uniq
     data["_kept"] = 1 + len(uniq)
     log("selected %d articles (1 focus + %d briefs)", data["_kept"], len(uniq))
