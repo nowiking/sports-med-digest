@@ -40,6 +40,12 @@ DS_URL = "https://api.deepseek.com/chat/completions"
 # 关节镜相关关键词（硬校验用）：主打必须命中
 ARTHRO_RE = re.compile(r"arthroscop", re.I)
 
+# 基础研究/编辑评论等标题关键词：直接剔除（宁可少选也不混入）
+NONCLINICAL_TITLE_RE = re.compile(
+    r"(rabbit|lapine|rat\b|mice\b|mouse\b|murine|porcine|ovine|canine|cadaver|cadaveric|"
+    r"biomechanic|finite[- ]element|animal model|in vitro|osteochondral explant|"
+    r"editorial|commentary|letter to the editor|reply to the editor|errata|erratum)", re.I)
+
 
 def is_arthro(art):
     """标题或摘要中出现 arthroscopy/arthroscopic 即视为关节镜相关。"""
@@ -48,11 +54,8 @@ def is_arthro(art):
 
 
 def arthro_filter(arts, min_keep=10):
-    """优先只保留关节镜相关文献；不足 min_keep 篇时退回全量。"""
-    keep = [a for a in arts if is_arthro(a)]
-    if len(keep) >= min_keep:
-        return keep
-    return arts
+    """只保留关节镜相关文献（宁可少于 10 篇，也不退回全量导致混入无关文章）。"""
+    return [a for a in arts if is_arthro(a)]
 
 EXCLUDE_PUBTYPES = {
     "Editorial", "Comment", "Letter", "Erratum", "Correction",
@@ -403,8 +406,8 @@ def build_selection_prompt(arts, target_date, catchup=False, span_days=2, exclud
   "discuss": "文末互动问题 1 句"
 }
 规则：
-1. selected_pmids 必须包含 %s 篇（含 focus 的 PMID）。
-2. **只选临床研究**：优先 RCT、Meta/系统综述、大样本队列、诊断与治疗对比、长期随访、技术说明、临床流行病学；**排除基础研究**（细胞/动物实验、生物力学与尸体标本、材料学、影像算法/基础建模、分子机制），即使新颖也不选。
+1. selected_pmids 必须包含 %s 篇（含 focus 的 PMID）；**如符合关节镜要求的文献不足 10 篇，则把合格的都选入（宁可少选，绝不混入非关节镜文献，也不得虚构 PMID）**。
+2. **只选临床研究**：优先 RCT、Meta/系统综述、大样本队列、诊断与治疗对比、长期随访、技术说明、临床流行病学；**排除基础研究**（细胞/动物实验如 rabbit/lapine/rat/mouse/porcine/cadaver/biomechanical/finite element/in vitro/animal model、材料学、影像算法/基础建模、分子机制），也**排除 Editorial/Commentary/Letter/Reply**，即使新颖也不选。
 3. **所有入选文献必须与关节镜相关**：关节镜手术技术、关节镜下的诊断与治疗、运动损伤的关节镜处理、关节镜术后结局等；**与关节镜无关的开放手术、药物/注射治疗、纯影像或保守治疗研究不选**。
 4. 优先运动损伤与运动医学主题（ACL、半月板、肩袖、髋关节镜、肘腕关节镜等）；**骨关节炎的注射/药物/关节置换类研究降级**（少选，且绝不作为主打）。
 5. **focus（主打）必须是关节镜手术相关的研究**（关节镜手术技术、疗效、并发症、学习曲线等），不得是药物/注射/保守治疗或开放手术研究。
@@ -931,10 +934,22 @@ def main():
             log("候选池为空（仅剩上期主打），跳过")
             sys.exit(0)
 
-    # 关节镜相关性过滤：优先只给 LLM 关节镜相关文献（不足 10 篇时退回全量）
+    # 基础研究/动物实验/编辑评论等：按标题关键词直接剔除
+    n_before = len(arts)
+    arts = [a for a in arts if not NONCLINICAL_TITLE_RE.search(a.get("title") or "")]
+    if len(arts) != n_before:
+        log("non-clinical/editorial filter: %d -> %d", n_before, len(arts))
+    if not arts:
+        log("剔除后无可用文献，跳过")
+        sys.exit(0)
+
+    # 关节镜相关性过滤：只给 LLM 关节镜相关文献（宁少勿滥）
     n_before = len(arts)
     arts = arthro_filter(arts)
     log("arthroscopy filter: %d -> %d", n_before, len(arts))
+    if not arts:
+        log("无关节镜相关文献，跳过")
+        sys.exit(0)
 
     arts_by_pmid = {a["pmid"]: a for a in arts}
     # 预查开放获取状态（EPMC/PMC 优先 → Unpaywall 按 DOI → 全 OA 期刊直接给 DOI 链接）
@@ -990,12 +1005,21 @@ def main():
     selected = selected[:20] if catchup else selected[:15]
     log("LLM selected %d pmids: %s", len(selected), ",".join(selected))
 
-    # 硬校验：主打必须**标题级**关节镜相关；不合格则从候选池中按标题优先重选，并单篇重写
+    # 硬校验：主打必须**关节镜手术**相关；不合格则重选并单篇重写
+    SURG_RE = re.compile(
+        r"(repair|reconstruction|meniscectomy|meniscal|labral|labrum|rotator cuff|"
+        r"anterior cruciate|ACL|microfracture|plication|tenotomy|osteochondral|"
+        r"capsular|revision|Bankart|SLAP|Remplissage|Latarjet|all-inside|inside-out)", re.I)
+
     def _title_arthro(a):
         return bool(ARTHRO_RE.search((a or {}).get("title") or ""))
 
+    def _surg_title(a):
+        t = (a or {}).get("title") or ""
+        return bool(SURG_RE.search(t)) and not re.search(r"arthroplasty|total knee|TKA|hemiarthroplasty", t, re.I)
+
     if not _title_arthro(arts_by_pmid.get(focus_pmid)):
-        log("focus %s title not arthroscopy; picking title-level arthroscopy article", focus_pmid)
+        log("focus %s title not arthroscopy; picking arthroscopy-surgery article", focus_pmid)
         cand = None
         for p in selected:
             a = arts_by_pmid.get(p, {})
@@ -1003,8 +1027,19 @@ def main():
                 cand = a
                 break
         if cand is None:
+            for p in selected:
+                a = arts_by_pmid.get(p, {})
+                if p != prev_focus and _surg_title(a):
+                    cand = a
+                    break
+        if cand is None:
             for a in arts:
                 if a["pmid"] != prev_focus and _title_arthro(a):
+                    cand = a
+                    break
+        if cand is None:
+            for a in arts:
+                if a["pmid"] != prev_focus and _surg_title(a):
                     cand = a
                     break
         if cand is None:
