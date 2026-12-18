@@ -971,6 +971,21 @@ def main():
         log("无关节镜相关文献，跳过")
         sys.exit(0)
 
+    # 关节镜候选不足 10 篇 → 自动放宽到 4 天窗口（仍只保留关节镜相关文献）
+    if len(arts) < 10 and lookback < 4:
+        log("arthroscopy pool only %d (<10), widening to 4 days", len(arts))
+        try:
+            w_arts, _, _, _ = epmc_fetch_articles(journals, yesterday, lookback_days=4)
+            w_arts = [a for a in w_arts if not NONCLINICAL_TITLE_RE.search(a.get("title") or "")]
+            if prev_focus:
+                w_arts = [a for a in w_arts if a["pmid"] != prev_focus]
+            w_arts = arthro_filter(w_arts)
+            if len(w_arts) > len(arts):
+                log("widened arthroscopy pool: %d -> %d", len(arts), len(w_arts))
+                arts, win = w_arts, 4
+        except Exception as e:
+            log("arthroscopy widen failed: %s", e)
+
     arts_by_pmid = {a["pmid"]: a for a in arts}
     # 预查开放获取状态（EPMC/PMC 优先 → Unpaywall 按 DOI → 全 OA 期刊直接给 DOI 链接）
     for a in arts:
@@ -1036,35 +1051,35 @@ def main():
 
     def _surg_title(a):
         t = (a or {}).get("title") or ""
-        return bool(SURG_RE.search(t)) and not re.search(r"arthroplasty|total knee|TKA|hemiarthroplasty", t, re.I)
+        return bool(SURG_RE.search(t)) and not re.search(r"arthroplasty|total knee|TKA|hemiarthroplasty|extra-articular|tibial tubercle|osteotomy", t, re.I)
 
     if not _title_arthro(arts_by_pmid.get(focus_pmid)):
         log("focus %s title not arthroscopy; picking arthroscopy-surgery article", focus_pmid)
         cand = None
         for p in selected:
             a = arts_by_pmid.get(p, {})
-            if p != prev_focus and _title_arthro(a):
+            if p not in (prev_focus, focus_pmid) and _title_arthro(a):
                 cand = a
                 break
         if cand is None:
             for p in selected:
                 a = arts_by_pmid.get(p, {})
-                if p != prev_focus and _surg_title(a):
+                if p not in (prev_focus, focus_pmid) and _surg_title(a):
                     cand = a
                     break
         if cand is None:
             for a in arts:
-                if a["pmid"] != prev_focus and _title_arthro(a):
+                if a["pmid"] not in (prev_focus, focus_pmid) and _title_arthro(a):
                     cand = a
                     break
         if cand is None:
             for a in arts:
-                if a["pmid"] != prev_focus and _surg_title(a):
+                if a["pmid"] not in (prev_focus, focus_pmid) and _surg_title(a):
                     cand = a
                     break
         if cand is None:
             for a in arts:
-                if a["pmid"] != prev_focus and is_arthro(a):
+                if a["pmid"] not in (prev_focus, focus_pmid) and is_arthro(a):
                     cand = a
                     break
         if cand is not None and cand["pmid"] != focus_pmid:
