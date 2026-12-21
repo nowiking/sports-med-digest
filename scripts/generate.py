@@ -234,7 +234,7 @@ def epmc_fetch_articles(journals, target, lookback_days=2):
     """Europe PMC 备用检索（PubMed eutils 故障时使用）。"""
     jq = " OR ".join('JOURNAL:"%s"' % j for j in journals)
     start = target - timedelta(days=lookback_days - 1)
-    query = '(%s) AND FIRST_PDATE:[%s TO %s]' % (
+    query = '(%s) AND CREATION_DATE:[%s TO %s]' % (
         jq, start.strftime("%Y-%m-%d"), target.strftime("%Y-%m-%d"))
     q = urllib.parse.urlencode({"query": query, "format": "json",
                                 "resultType": "core", "pageSize": "100"})
